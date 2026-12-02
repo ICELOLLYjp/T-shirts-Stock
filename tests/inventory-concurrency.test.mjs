@@ -151,6 +151,7 @@ test('pending accessory edit rebases without reapplying stale remote fields',()=
 });
 
 function appFunction(html, start, end, env) {
+  env.methodBRequired ??= ()=>false; // Existing A1-mode regression fixtures.
   const code=html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start)));
   return Function('env','with(env){return ('+code+');}')(env);
 }
@@ -184,4 +185,30 @@ test('actual finished cell setter retains explicit zero',async()=>{
  const html=await fs.readFile(new URL('../index.html',import.meta.url),'utf8');
  const set=appFunction(html,'function setFinishedInventoryQtyTree(','async function completeProductionTask(',{structuredClone,nowIso:()=> 'now'});
  assert.equal(set({},'b','d','c','s',0).b.d.c.s.qty,0);
+});
+
+test('reservation-managed stock rejects legacy edits, including old receipt replay',async()=>{
+  for(const evidence of [{inventoryReservationAuthority:1},{inventoryReservationAuthority:null},{inventoryReservations:{schema:'inventory-reservations-v1',complete:true,entries:[]}},{inventoryReservations:null}]) {
+    const b=base(),db=mock({[stockPath]:b});
+    await save(db,b,edit(b,'s',4),'old');
+    Object.assign(db.docs.get(stockPath),evidence);
+    const before=clone([...db.docs]);
+    await assert.rejects(save(db,b,edit(b,'s',4),'old'),{code:'reservation-writer-required'});
+    await assert.rejects(save(db,db.docs.get(stockPath),edit(db.docs.get(stockPath),'s',3),'new'),{code:'reservation-writer-required'});
+    assert.deepEqual([...db.docs],before);
+  }
+});
+
+test('legacy POS update/set rolls back all effects for either protected canonical stock',async()=>{
+  for(const path of [stockPath,accessoryPath]) for(const write of ['update','set']) {
+    const data={...base(),inventoryReservationAuthority:1};
+    const db=mock({[path]:data}),ref=db.api.doc(null,...path.split('/'));
+    const before=clone([...db.docs]);
+    await assert.rejects(db.api.runTransaction(null,async raw=>{
+      const tx=guardedTransaction(raw);await tx.get(ref);
+      tx.set(db.api.doc(null,'salesTransactions','synthetic-sale'),{quantity:2});
+      tx[write](ref,{inventory_v2:{}});
+    }),{code:'reservation-writer-required'});
+    assert.deepEqual([...db.docs],before);
+  }
 });
