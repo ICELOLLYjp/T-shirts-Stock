@@ -9356,12 +9356,7 @@ async function init(){
       }
     } else {
       createPreV2LocalBackup({ designs: state.designs });
-      await setDoc(sharedRef, {
-        designs: state.designs,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      }, { merge: true });
-      sharedDocument = { designs: state.designs };
+      throw new Error('共有在庫がありません。端末内データからの自動初期化は停止しています。管理者による確認が必要です。');
     }
 
     cloudReady = true;

@@ -2,10 +2,13 @@
 export function createManualInventoryClient({endpoint,storage,getToken,fetchImpl=fetch,newId=()=>crypto.randomUUID(),key='icelolly-manual-method-b-v1'}) {
   let busy=false;
   const pending=()=>{const value=storage.getItem(key);return value?JSON.parse(value):null;};
-  async function request(operation,lookup) {
+  async function request(operation,lookup,{fresh=false}={}) {
     const response=await fetchImpl(endpoint+(lookup?'/result':''),{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${await getToken()}`},body:JSON.stringify(operation),signal:AbortSignal.timeout(15000)});
     const body=await response.json();
-    if(response.status===409 && ['inventory-conflict','reserved-stock-floor','reservation-evidence-required','reservation-authority-required','invalid-stored-revision'].includes(body.error)) {
+    // Only a first submission can prove this intent was rejected. A lookup or
+    // retry may follow a committed write whose response/receipt was lost during
+    // restore. A conflict there must retain the original ID for reconciliation.
+    if(fresh && response.status===409 && ['inventory-conflict','reserved-stock-floor','reservation-evidence-required','reservation-authority-required','invalid-stored-revision'].includes(body.error)) {
       storage.removeItem(key);return {status:'conflict',reason:body.error};
     }
     if(!response.ok) throw new Error(body.error||'保存結果を確認できません');
@@ -25,7 +28,7 @@ export function createManualInventoryClient({endpoint,storage,getToken,fetchImpl
         const operation={version:1,operationId:newId(),stock:'tshirt',...input};
         // Persist before any request; storage failure must prevent transmission.
         storage.setItem(key,JSON.stringify(operation));
-        return await request(operation,false);
+        return await request(operation,false,{fresh:true});
       } finally {busy=false;}
     },
     async retryPending() {

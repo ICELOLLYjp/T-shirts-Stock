@@ -51,3 +51,37 @@ test('U07 actual legacy save entry refuses in method B mode before direct transa
 test('U08 shipped configuration is disabled',async()=>{
   const {manualInventoryEndpoint}=await import('../manual-inventory-config.mjs');assert.equal(manualInventoryEndpoint,null);
 });
+
+test('U09 lookup conflicts after a lost reply preserve the original intent across reload',async()=>{
+  for(const error of ['inventory-conflict','reserved-stock-floor','reservation-evidence-required','reservation-authority-required','invalid-stored-revision']) {
+    const f=fixture([new Error('lost'),{status:409,body:{error}}]);
+    await assert.rejects(f.factory().submit(input));
+    const original=f.factory().pending();
+    await assert.rejects(f.factory().submit({...input,quantity:4}));
+    assert.deepEqual(f.factory().pending(),original);
+    assert.equal((await f.factory().submit({...input,quantity:4})).status,'recovered');
+    assert.equal(f.requests[2].url,'/v1/inventory/manual-edit/result');
+    assert.deepEqual(f.requests[2].op,original);
+  }
+});
+
+test('U10 retry conflict cannot discard an uncertain write after a restore',async()=>{
+  const f=fixture([new Error('lost'),{body:{status:'unknown',operationId:'op-1'}},{status:409,body:{error:'inventory-conflict'}}]);
+  await assert.rejects(f.factory().submit(input));
+  const original=f.factory().pending();
+  assert.equal((await f.factory().submit(input)).status,'unknown');
+  await assert.rejects(f.factory().retryPending());
+  assert.deepEqual(f.factory().pending(),original);
+  assert.deepEqual(f.requests[2].op,original);
+});
+
+test('U11 actual startup never initializes absent shared stock from local data',async()=>{
+  const html=await fs.readFile(new URL('../index.html',import.meta.url),'utf8');
+  const start=html.indexOf('const snap = await getDoc(sharedRef);',html.indexOf('async function init()'));
+  const end=html.indexOf('cloudReady = true;',start);
+  assert(start>0 && end>start);
+  let writes=0,backups=0;
+  const context=vm.createContext({getDoc:async()=>({exists:()=>false}),sharedRef:{},state:{designs:{synthetic:{qty:7}}},createPreV2LocalBackup:()=>backups++,setDoc:async()=>writes++,serverTimestamp:()=>0});
+  await assert.rejects(vm.runInContext(`(async()=>{${html.slice(start,end)}})()`,context),/自動初期化は停止/);
+  assert.equal(writes,0);assert.equal(backups,1);
+});
